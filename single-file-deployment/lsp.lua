@@ -1,26 +1,21 @@
 -- +-----------------------------------------------+
 -- |                                               |
--- |         LANGUAGE SERVER CONFIGURATION         |
+-- |            LANGUAGE SERVER CONFIG             |
 -- |                                               |
 -- +-----------------------------------------------+
 
 
-local vim = vim
+-- timeouts used here, in milliseconds
+local LSP_DELAY = {
+    updatetime_ms = 1000,       -- idle time before CursorHold fires
+    restart_ms = 300,           -- wait after restart before re-firing FileType
+    detach_check_ms = 100,      -- wait after LspDetach to confirm clients are gone
+    context_debounce_ms = 250,  -- handle only the last documentSymbol within 250ms
+}
 
-local function restart_exception_server(code, signal, client_id)
-    if signal == 0 then
-        return
-    end
-    local function delay()
-        if next(vim.lsp.get_clients(opt)) ~= nil then
-            vim.defer_fn(delay, 100)
-            return
-        end
-        vim.lsp.stop_client(vim.lsp.get_clients(opt))
-        vim.lsp.start(vim.b.lsp_config_of_server_needed_to_be_restarted, opt)
-        vim.lsp.semantic_tokens.force_refresh(0)
-    end
-    vim.defer_fn(delay, 100)
+-- one tag per tab page: set on VimEnter/TabNew; otherwise use the current tab page id
+local function tab_tag()
+    return vim.t.lsp_extension_tabpage_tag or tostring(vim.api.nvim_get_current_tabpage())
 end
 
 local servers = {
@@ -34,35 +29,33 @@ local servers = {
             'objcpp',
             'cuda'
         },
-        root_dir = vim.fs.root(0, {
+        root_markers = {
             'compile_commands.json',
             '.ccls',
             '.git'
-        }),
+        },
         offset_encoding = 'utf-32',
-        -- ccls does not support sending a null root directory
+        -- ccls rejects an empty root directory
         single_file_support = false,
     },
     jedi = {
         cmd = { 'jedi-language-server' },
         filetypes = { 'python' },
-        root_dir = vim.fs.root(0, {
+        root_markers = {
             'pyproject.toml',
             'setup.py',
             'setup.cfg',
             'requirements.txt',
             'Pipfile',
             '.git',
-        }),
+        },
         single_file_support = true,
     },
     --]]
     vim_ls = {
         cmd = { 'vim-language-server', '--stdio' },
         filetypes = { 'vim' },
-        root_dir = function(fname)
-            return vim.fs.dirname(vim.fs.find('.git', { path = fname, upward = true })[1])
-        end,
+        root_markers = { '.git' },
         single_file_support = true,
         init_options = {
             isNeovim = true,
@@ -82,7 +75,7 @@ local servers = {
     basedpyright = {
         cmd = { 'basedpyright-langserver', '--stdio' },
         filetypes = { 'python' },
-        root_dir = vim.fs.root(0, {
+        root_markers = {
             'pyproject.toml',
             'setup.py',
             'setup.cfg',
@@ -90,7 +83,7 @@ local servers = {
             'Pipfile',
             'pyrightconfig.json',
             '.git',
-        }),
+        },
         single_file_support = true,
         settings = {
             basedpyright = {
@@ -106,14 +99,14 @@ local servers = {
     pylsp = {
         cmd = { 'pylsp' },
         filetypes = { 'python' },
-        root_dir = vim.fs.root(0, {
+        root_markers = {
             'pyproject.toml',
             'setup.py',
             'setup.cfg',
             'requirements.txt',
             'Pipfile',            
             '.git',
-        }),
+        },
         single_file_support = true,
         settings = {
             pylsp = {
@@ -137,15 +130,15 @@ local servers = {
             'cuda',
             'proto'
         },
-        root_dir = vim.fs.root(0, {
+        root_markers = {
             '.clangd',
             '.clang-tidy',
             '.clang-format',
             'compile_commands.json',
             'compile_flags.txt',
-            'configure.ac', -- AutoTools
+            'configure.ac', -- autotools build marker
             '.git'
-        }),
+        },
         single_file_support = true,
         capabilities = {
             textDocument = {
@@ -158,7 +151,7 @@ local servers = {
     },
     lua_ls = {
         cmd = { 'lua-language-server' },
-        root_dir = vim.fs.root(0, {
+        root_markers = {
             '.luarc.json',
             '.luarc.jsonc',
             '.luacheckrc',
@@ -167,17 +160,17 @@ local servers = {
             'selene.toml',
             'selene.yml',
             '.git'
-        }),
+        },
         filetypes = { 'lua' },
         single_file_support = true,
     },
     gopls = {
         cmd = { 'gopls' },
-        root_dir = vim.fs.root(0, {
+        root_markers = {
             'go.work',
             'go.mod',
             '.git'
-        }),
+        },
         filetypes = {
             'go',
             'gomod',
@@ -187,236 +180,242 @@ local servers = {
     },
 }
 
-local user_lsp_start_augroup = vim.api.nvim_create_augroup("UserLspStart", { clear = true })
-for server, config in pairs(servers) do
-    if vim.fn.executable(config.cmd[1]) ~= 0 then
-        vim.api.nvim_create_autocmd("FileType", {
-            group = user_lsp_start_augroup,
-            pattern = config.filetypes,
-            callback = function (ev)
-                config.on_exit = restart_exception_server
-                vim.b.lsp_config_of_server_needed_to_be_restarted = config
-                vim.lsp.start(config, { bufnr = ev.buf })
-            end,
-        })
+-- +-----------------------------------------------+
+-- |                                               |
+-- |           LSP KEYS AND BUFFER SETUP           |
+-- |                                               |
+-- +-----------------------------------------------+
+
+-- restart the LSP servers for the current buffer (does not save the file)
+local function restart_cur_buf_language_servers()
+    local bufnr = vim.api.nvim_get_current_buf()
+    local ft = vim.bo[bufnr].filetype
+    -- delay the restart one tick so stopping inside a mapping or command does not block the UI
+    vim.schedule(function()
+        if not vim.api.nvim_buf_is_valid(bufnr) then
+            return
+        end
+        for _, client in ipairs(vim.lsp.get_clients({ bufnr = bufnr })) do
+            client:stop(true)
+        end
+        vim.b[bufnr].lsp_buf_setup = nil
+        vim.defer_fn(function()
+            if vim.api.nvim_buf_is_valid(bufnr) then
+                vim.api.nvim_buf_call(bufnr, function()
+                    vim.cmd('doautocmd FileType ' .. ft)
+                end)
+            end
+        end, LSP_DELAY.restart_ms)
+    end)
+end
+
+vim.api.nvim_create_user_command('LspRestartBuf', restart_cur_buf_language_servers, {})
+
+-- g prefix: after g wait for the next key; if it matches, run it, else pass count+g<key> to native
+local G_PREFIX = {
+    e = function() vim.diagnostic.open_float({ border = 'rounded' }) end,  -- e: diagnostics float
+    h = function() vim.lsp.buf.hover({ border = 'rounded' }) end,  -- h: hover docs
+    s = function() vim.lsp.buf.signature_help({ border = 'rounded' }) end,  -- s: signature help
+    a = vim.diagnostic.setloclist,  -- a: diagnostics list
+    D = vim.lsp.buf.declaration,  -- D: declaration
+    d = vim.lsp.buf.definition,  -- d: definition
+    i = vim.lsp.buf.implementation,  -- i: implementation
+    r = vim.lsp.buf.references,  -- r: references
+    t = vim.lsp.buf.type_definition,  -- t: type definition
+    R = vim.lsp.buf.rename,  -- R: rename
+    u = restart_cur_buf_language_servers,  -- u: restart server
+}
+
+local function g_mode()
+    local count = vim.v.count
+    vim.api.nvim_echo({ { 'Waiting for next key after g ... ' } }, false, {})
+    local ok, key = pcall(vim.fn.getcharstr)
+    vim.cmd('redraw')
+    if not ok or key == '' or key == '\27' or key == '\3' then
+        return
+    end
+    local action = G_PREFIX[key]
+    if action then
+        action()
+    else
+        local seq = (count > 0 and tostring(count) or '') .. 'g' .. key
+        vim.api.nvim_feedkeys(seq, 'n', false)
     end
 end
 
-local function restart_cur_buf_language_servers()
-    vim.cmd('wa')
-    local opt = { bufnr = 0 }
-    vim.lsp.stop_client(vim.lsp.get_clients(opt))
-    vim.lsp.start(vim.b.lsp_config_of_server_needed_to_be_restarted, opt)
+-- LSP completion: use Neovim's built-in engine (it applies imports, snippets,
+-- resolves details, etc.) and only decide WHEN to trigger it.
+-- Once the menu is open Vim filters it locally, so extra keystrokes send no requests.
+local complete_seq = 0
+
+-- word before the cursor, plus the 1-based column where it starts
+local function current_prefix()
+    local line = vim.api.nvim_get_current_line()
+    local col = vim.api.nvim_win_get_cursor(0)[2]
+    local word = line:sub(1, col):match('[%w_]*$') or ''
+    return word, col - #word + 1
 end
 
-local lsp_buf_local_augroup = vim.api.nvim_create_augroup("LspBufLocal", { clear = true })
-vim.api.nvim_create_autocmd({"BufEnter", "LspAttach"}, {
-    group = lsp_buf_local_augroup,
-    callback = function()
-        if next(vim.lsp.get_clients({ bufnr = 0 }))==nil then
+function _G.NvimConfCompleteAuto()
+    if vim.fn.pumvisible() == 1 then
+        return
+    end
+    local bufnr = vim.api.nvim_get_current_buf()
+    complete_seq = complete_seq + 1
+    local seq = complete_seq
+    vim.defer_fn(function()
+        if seq ~= complete_seq then
             return
         end
-        if vim.b.lsp_mapped ~= nil then
+        if vim.api.nvim_get_current_buf() ~= bufnr or vim.fn.mode():sub(1, 1) ~= 'i' then
             return
         end
-        vim.b.lsp_mapped = true
-        vim.api.nvim_buf_set_option(0, "omnifunc", "v:lua.vim.lsp.omnifunc")
-        vim.api.nvim_buf_set_option(0, "updatetime", 300)
-
-        local g_prefix_dict = {}
-        local function g_prefix()
-            vim.api.nvim_echo({{"Waiting for next key after g ... "}}, false, {})
-            local key = vim.fn.nr2char(vim.fn.getchar())
-            vim.cmd("redraw")
-            vim.api.nvim_echo({{"Pressed 'g" .. key .. "'"}}, false, {})
-            local func = g_prefix_dict[key]
-            if func ~= nil then
-                func()
-            else
-                vim.api.nvim_feedkeys("g" .. key, "n", false)
+        if vim.fn.pumvisible() == 1 then
+            return
+        end
+        local prefix, start_col = current_prefix()
+        if #prefix == 0 then
+            -- empty prefix: only pop after a member-access character
+            local before = vim.api.nvim_get_current_line():sub(start_col - 1, start_col - 1)
+            if before ~= '.' and before ~= ':' and before ~= '>' then
+                return
             end
         end
-        local opt = { buffer = 0, noremap = true, silent = true }
-        vim.keymap.set("n", "g", g_prefix, opt)
+        pcall(vim.lsp.completion.get)
+    end, 60)
+end
 
-        g_prefix_dict["e"] = function () vim.diagnostic.open_float({ border = 'rounded' }) end      -- [e]rrors or warnings
-        g_prefix_dict["h"] = function () vim.lsp.buf.hover({ border = 'rounded' }) end              -- [h]over
-        g_prefix_dict["s"] = function () vim.lsp.buf.signature_help({ border = 'rounded' }) end     -- [s]ignature
-        g_prefix_dict["a"] = vim.diagnostic.setloclist      -- [a]ll errors and warnings
-        g_prefix_dict["D"] = vim.lsp.buf.declaration        -- [D]eclaration
-        g_prefix_dict["d"] = vim.lsp.buf.definition         -- [d]efinition
-        g_prefix_dict["i"] = vim.lsp.buf.implementation     -- [i]mplementation
-        g_prefix_dict["r"] = vim.lsp.buf.references         -- [r]eferences
-        g_prefix_dict["t"] = vim.lsp.buf.type_definition    -- [t]ype_definition
-        g_prefix_dict["R"] = vim.lsp.buf.rename             -- [R]ename
-
-        g_prefix_dict["u"] = restart_cur_buf_language_servers   -- [u]pdate and restart language servers
-
-        vim.keymap.set("n", "<C-j>", function() vim.diagnostic.jump{count = 1, float = false} end, opt)
-        vim.keymap.set("n", "<C-k>", function() vim.diagnostic.jump{count = -1, float = false} end, opt)
-
-        vim.api.nvim_create_autocmd({ "CursorHold", "CursorHoldI" }, {
-            buffer = 0,
-            callback = function()
-                vim.lsp.buf.document_highlight()
-            end,
-        })
-        vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
-            buffer = 0,
-            callback = function()
-                vim.lsp.buf.clear_references()
-            end,
-        })
-
+-- install the keys once per buffer that has an LSP client
+local function setup_buffer_keymaps(bufnr)
+    if vim.b[bufnr].lsp_buf_setup then
+        return
     end
-})
-
--- vim.lsp.inlay_hint.enable()
-
-vim.diagnostic.config({
-    virtual_text = false,
-    underline = true,
-})
-
-vim.cmd("hi! link NormalFloat Normal")
-vim.cmd("hi! link FloatBorder Comment")
-vim.cmd("hi! link LspReferenceText WildMenu")
-
-local function CursorHoldLSPHoverWithDelay()
-    -- 创建一个新的 augroup
-    vim.api.nvim_create_augroup("CursorHoldLSPHover", { clear = true })
-    vim.api.nvim_create_autocmd("LspAttach", {
-        callback = function()
-            -- 创建 autocmd，当光标停留时触发，仅在当前缓冲区内
-            vim.api.nvim_create_autocmd("CursorHold", {
-    	        group = "CursorHoldLSPHover",  -- 关联到刚创建的 augroup
-                buffer = 0,  -- 只在当前缓冲区中生效
-                callback = function()
-                    -- 延迟 1000 毫秒（1 秒）执行操作
-                    vim.defer_fn(function() vim.lsp.buf.hover() end, 1000)
-                    -- 延迟时间为 1000 毫秒
-                end,
-            })
-        end
+    vim.b[bufnr].lsp_buf_setup = true
+    local opt = { buffer = bufnr, noremap = true, silent = true }
+    vim.keymap.set('n', 'g', g_mode, opt)
+    vim.keymap.set('n', '<C-j>', function() vim.diagnostic.jump({ count = 1, float = false }) end, opt)
+    vim.keymap.set('n', '<C-k>', function() vim.diagnostic.jump({ count = -1, float = false }) end, opt)
+    vim.bo[bufnr].omnifunc = ''
+    vim.o.updatetime = LSP_DELAY.updatetime_ms
+    vim.api.nvim_create_autocmd({ 'CursorHold', 'CursorHoldI' }, {
+        buffer = bufnr,
+        callback = function() vim.lsp.buf.document_highlight() end,
+    })
+    vim.api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI' }, {
+        buffer = bufnr,
+        callback = function() vim.lsp.buf.clear_references() end,
     })
 end
 
+local function on_attach(client, bufnr)
+    setup_buffer_keymaps(bufnr)
+    pcall(vim.lsp.completion.enable, true, client.id, bufnr, { autotrigger = false })
+end
 
-local kind_names = {
-  [1] = "Fl",      -- File
-  [2] = "Mod",     -- Module
-  [3] = "Ns",      -- Namespace
-  [4] = "Pkg",     -- Package
-  [5] = "Cls",     -- Class
-  [6] = "Mth",     -- Method
-  [7] = "Prop",    -- Property
-  [8] = "Fld",     -- Field
-  [9] = "Ctor",    -- Constructor
-  [10] = "Enum",   -- Enum
-  [11] = "If",     -- Interface
-  [12] = "Fn",     -- Function
-  [13] = "Var",    -- Variable
-  [14] = "Const",  -- Constant
-  [15] = "Str",    -- String
-  [16] = "Num",    -- Number
-  [17] = "Bool",   -- Boolean
-  [18] = "Arr",    -- Array
-  [19] = "Obj",    -- Object
-  [20] = "Key",    -- Key
-  [21] = "Null",   -- Null
-  [22] = "EnumM",  -- EnumMember
-  [23] = "St",     -- Struct
-  [24] = "Evt",    -- Event
-  [25] = "Op",     -- Operator
-  [26] = "TP",     -- TypeParameter
-  [27] = "Comp",   -- Component
-  [28] = "Frag",   -- Fragment
+-- clear keys and omnifunc after LSP detach so leftover mappings do not error "not supported by any server"
+vim.api.nvim_create_autocmd('LspDetach', {
+    group = vim.api.nvim_create_augroup('UserLspDetach', { clear = true }),
+    callback = function(args)
+        local bufnr = args.buf
+        -- wait a bit before checking: during stop the client still shows in get_clients() briefly
+        vim.defer_fn(function()
+            if not vim.api.nvim_buf_is_valid(bufnr) then
+                return
+            end
+            if #vim.lsp.get_clients({ bufnr = bufnr }) > 0 then
+                return
+            end
+            vim.b[bufnr].lsp_buf_setup = nil
+            for _, lhs in ipairs({ 'g', '<C-j>', '<C-k>' }) do
+                pcall(vim.keymap.del, 'n', lhs, { buffer = bufnr })
+            end
+            local ofu = vim.bo[bufnr].omnifunc
+            if ofu ~= '' and (ofu:find('lsp') or ofu:sub(1, 4) == '<Lua') then
+                vim.bo[bufnr].omnifunc = ''
+            end
+        end, LSP_DELAY.detach_check_ms)
+    end,
+})
 
-  -- ccls spetial
-  [252] = "TA",    -- TypeAlias
-  [253] = "Param", -- Parameter
-  [254] = "SM",    -- StaticMethod
-  [255] = "Mac"    -- Macro
+-- install the keys again on BufEnter so they still work after LSP reconnects
+vim.api.nvim_create_autocmd('BufEnter', {
+    group = vim.api.nvim_create_augroup('UserLspBufEnter', { clear = true }),
+    callback = function(args)
+        if next(vim.lsp.get_clients({ bufnr = args.buf })) ~= nil then
+            setup_buffer_keymaps(args.buf)
+        end
+    end,
+})
+
+-- register all servers with vim.lsp.config / vim.lsp.enable (0.11+)
+for name, conf in pairs(servers) do
+    conf.on_attach = on_attach
+    vim.lsp.config(name, conf)
+    if vim.fn.executable(conf.cmd[1]) == 1 then
+        vim.lsp.enable(name)
+    end
+end
+
+
+local SK = vim.lsp.protocol.SymbolKind
+
+-- the standard LSP SymbolKind only defines 1..26; these are non-standard values:
+--   27/28 are Component/Fragment, extended by some clients
+--   252..255 are ccls private kinds (TypeAlias/Parameter/StaticMethod/Macro)
+local EXT_KIND = {
+    Component = 27,
+    Fragment = 28,
+    TypeAlias = 252,
+    Parameter = 253,
+    StaticMethod = 254,
+    Macro = 255,
+}
+-- display info per SymbolKind: { abbr, icon, group suffix, link }
+local KIND = {
+    [SK.File] = { 'Fl', ' F ', 'File' , 'Identifier' },
+    [SK.Module] = { 'Mod', ' M ', 'Module' , 'Include' },
+    [SK.Namespace] = { 'Ns', ' N ', 'Namespace' , 'Include' },
+    [SK.Package] = { 'Pkg', ' P ', 'Package' , 'Include' },
+    [SK.Class] = { 'Cls', ' C ', 'Class' , 'Type' },
+    [SK.Method] = { 'Mth', ' M ', 'Method' , 'Function' },
+    [SK.Property] = { 'Prop', ' P ', 'Property' , 'Identifier' },
+    [SK.Field] = { 'Fld', ' F ', 'Field' , 'Identifier' },
+    [SK.Constructor] = { 'Ctor', ' C ', 'Constructor' , 'Special' },
+    [SK.Enum] = { 'Enum', ' E ', 'Enum' , 'Type' },
+    [SK.Interface] = { 'If', ' I ', 'Interface' , 'Type' },
+    [SK.Function] = { 'Fn', ' F ', 'Function' , 'Function' },
+    [SK.Variable] = { 'Var', ' V ', 'Variable' , 'Constant' },
+    [SK.Constant] = { 'Const', ' C ', 'Constant' , 'Constant' },
+    [SK.String] = { 'Str', ' S ', 'String' , 'String' },
+    [SK.Number] = { 'Num', ' N ', 'Number' , 'Number' },
+    [SK.Boolean] = { 'Bool', ' B ', 'Boolean' , 'Boolean' },
+    [SK.Array] = { 'Arr', ' A ', 'Array' , 'Constant' },
+    [SK.Object] = { 'Obj', ' O ', 'Object' , 'Type' },
+    [SK.Key] = { 'Key', ' K ', 'Key' , 'Type' },
+    [SK.Null] = { 'Null', ' N ', 'Null' , 'Type' },
+    [SK.EnumMember] = { 'EnumM', ' E ', 'EnumMember' , 'Identifier' },
+    [SK.Struct] = { 'St', ' S ', 'Struct' , 'Structure' },
+    [SK.Event] = { 'Evt', ' E ', 'Event' , 'Type' },
+    [SK.Operator] = { 'Op', ' O ', 'Operator' , 'Identifier' },
+    [SK.TypeParameter] = { 'TP', ' T ', 'TypeParameter' , 'Identifier' },
+    [EXT_KIND.Component] = { 'Comp', ' C ', 'Component' , 'Function' },
+    [EXT_KIND.Fragment] = { 'Frag', ' F ', 'Fragment' , 'Constant' },
+    [EXT_KIND.TypeAlias] = { 'TA', ' T ', 'TypeAlias' , 'Type' },
+    [EXT_KIND.Parameter] = { 'Param', ' P ', 'Parameter' , 'Identifier' },
+    [EXT_KIND.StaticMethod] = { 'SM', ' S ', 'StaticMethod' , 'Function' },
+    [EXT_KIND.Macro] = { 'Mac', ' M ', 'Macro' , 'Function' },
 }
 
+-- derived from KIND (keep the old variable names so outside references still work)
+local kind_names, icons, icon_colors = {}, {}, {}
+for k, v in pairs(KIND) do
+    kind_names[k] = v[1]
+    icons[k] = v[2]
+    icon_colors[k] = 'SymbolIcon_' .. v[3]
+end
 
--- icon highlight groups corresponding to the name of the symbol kind
-local icon_colors = {
-    [1]  = "SymbolIcon_File",
-    [2]  = "SymbolIcon_Module",
-    [3]  = "SymbolIcon_Namespace",
-    [4]  = "SymbolIcon_Package",
-    [5]  = "SymbolIcon_Class",
-    [6]  = "SymbolIcon_Method",
-    [7]  = "SymbolIcon_Property",
-    [8]  = "SymbolIcon_Field",
-    [9]  = "SymbolIcon_Constructor",
-    [10] = "SymbolIcon_Enum",
-    [11] = "SymbolIcon_Interface",
-    [12] = "SymbolIcon_Function",
-    [13] = "SymbolIcon_Variable",
-    [14] = "SymbolIcon_Constant",
-    [15] = "SymbolIcon_String",
-    [16] = "SymbolIcon_Number",
-    [17] = "SymbolIcon_Boolean",
-    [18] = "SymbolIcon_Array",
-    [19] = "SymbolIcon_Object",
-    [20] = "SymbolIcon_Key",
-    [21] = "SymbolIcon_Null",
-    [22] = "SymbolIcon_EnumMember",
-    [23] = "SymbolIcon_Struct",
-    [24] = "SymbolIcon_Event",
-    [25] = "SymbolIcon_Operator",
-    [26] = "SymbolIcon_TypeParameter",
-    [27] = "SymbolIcon_Component",
-    [28] = "SymbolIcon_Fragment",
 
-    -- ccls
-    [252] ="SymbolIcon_TypeAlias",
-    [253] ="SymbolIcon_Parameter",
-    [254] ="SymbolIcon_StaticMethod",
-    [255] ="SymbolIcon_Macro"
-}
-
--- icon fonts corresponding to the name of the symbol kind
-local icons = {
-    [1]  = " F ",
-    [2]  = " M ",
-    [3]  = " N ",
-    [4]  = " P ",
-    [5]  = " C ",
-    [6]  = " M ",
-    [7]  = " P ",
-    [8]  = " F ",
-    [9]  = " C ",
-    [10] = " E ",
-    [11] = " I ",
-    [12] = " F ",
-    [13] = " V ",
-    [14] = " C ",
-    [15] = " S ",
-    [16] = " N ",
-    [17] = " B ",
-    [18] = " A ",
-    [19] = " O ",
-    [20] = " K ",
-    [21] = " N ",
-    [22] = " E ",
-    [23] = " S ",
-    [24] = " E ",
-    [25] = " O ",
-    [26] = " T ",
-    [27] = " C ",
-    [28] = " F ",
-
-    -- ccls
-    [252] =" T ",
-    [253] =" P ",
-    [254] =" S ",
-    [255] =" M ",
-}
-
--- indent marker fonts
+-- characters used for indent guides
 local markers = {
     " └─",
     " ├─",
@@ -425,113 +424,85 @@ local markers = {
 }
 
 -- highlight groups
-vim.cmd([[
-    hi def link FocusedSymbol CursorLine
-    hi def link SymbolIndent Comment
-    hi def link SymbolName Normal
-    hi def link SymbolDetial Directory
-    hi def link SymbolKindName Comment
-    hi def link SymbolIcon_File Identifier
-    hi def link SymbolIcon_Module Include
-    hi def link SymbolIcon_Namespace Include
-    hi def link SymbolIcon_Package Include
-    hi def link SymbolIcon_Class Type
-    hi def link SymbolIcon_Method Function
-    hi def link SymbolIcon_Property Identifier
-    hi def link SymbolIcon_Field Identifier
-    hi def link SymbolIcon_Constructor Spetial
-    hi def link SymbolIcon_Enum Type
-    hi def link SymbolIcon_Interface Type
-    hi def link SymbolIcon_Function Function
-    hi def link SymbolIcon_Variable Constant
-    hi def link SymbolIcon_Constant Constant
-    hi def link SymbolIcon_String String
-    hi def link SymbolIcon_Number Number
-    hi def link SymbolIcon_Boolean Boolean
-    hi def link SymbolIcon_Array Constant
-    hi def link SymbolIcon_Object Type
-    hi def link SymbolIcon_Key Type
-    hi def link SymbolIcon_Null Type
-    hi def link SymbolIcon_EnumMember Identifier
-    hi def link SymbolIcon_Struct Structure
-    hi def link SymbolIcon_Event Type
-    hi def link SymbolIcon_Operator Identifier
-    hi def link SymbolIcon_TypeParameter Identifier
-    hi def link SymbolIcon_Component Function
-    hi def link SymbolIcon_Fragment Constant
-    hi def link SymbolIcon_TypeAlias Type
-    hi def link SymbolIcon_Parameter Identifier
-    hi def link SymbolIcon_StaticMethod Function
-    hi def link SymbolIcon_Macro Function
-]])
-
-
-local function inherit(parent, kid)
-    for declaration, implementation in pairs(parent) do
-        if kid[declaration] == nil then
-            kid[declaration] = implementation
-        end
-    end
-    return kid
+-- outline/symbol icon highlights: all declared with nvim_set_hl (Constructor used to link to a missing group; fixed)
+-- icon highlights are generated from KIND; only non-kind UI groups are listed here
+for _, v in pairs(KIND) do
+    vim.api.nvim_set_hl(0, 'SymbolIcon_' .. v[3], { link = v[4] })
 end
+
+local ui_highlights = {
+    FocusedSymbol = 'CursorLine',
+    SymbolIndent = 'Comment',
+    SymbolName = 'Normal',
+    SymbolDetail = 'Directory',
+    SymbolKindName = 'Comment',
+}
+for group, target in pairs(ui_highlights) do
+    vim.api.nvim_set_hl(0, group, { link = target })
+end
+
 
 local lsp_extension_tabpage_tag_augroup = vim.api.nvim_create_augroup("LspExtensionTabpageTag", { clear = true })
 vim.api.nvim_create_autocmd({ "TabNew" , "VimEnter" }, {
     group = lsp_extension_tabpage_tag_augroup,
     callback = function ()
-        vim.t.lsp_extension_tabpage_tag =vim.fn.win_getid()
+        vim.t.lsp_extension_tabpage_tag = vim.fn.win_getid()
     end
 })
 
 
 -- +-----------------------------------------------+
 -- |                                               |
--- |     SYMBOL OUTLINE NESTED AND SORTED VIEW     |
+-- |       SYMBOL OUTLINE: NESTED AND SORTED       |
 -- |                                               |
 -- +-----------------------------------------------+
 
 
-SymbolOutline = {}
+-- ask for documentSymbol and take the first client that returns a result
+local function request_document_symbol(bufnr, on_result)
+    vim.lsp.buf_request_all(
+        bufnr,
+        'textDocument/documentSymbol',
+        { textDocument = vim.lsp.util.make_text_document_params() },
+        function(results)
+            for _, r in pairs(results or {}) do
+                if r.result ~= nil then
+                    on_result(r.result)
+                    return
+                end
+            end
+            on_result(nil)
+        end
+    )
+end
 
-local SymbolOutlineSorted = {}
+local SymbolOutline = {}
 
-local SymbolOutlineNested = {}
+-- metatable inheritance: new() returns a new table so state is not shared across windows or tabs
+local SymbolOutlineSorted = setmetatable({}, { __index = SymbolOutline })
+
+local SymbolOutlineNested = setmetatable({}, { __index = SymbolOutline })
 
 function SymbolOutline:new()
-    -- parsed raw symbol content
+    local self = setmetatable({}, { __index = SymbolOutline })
     self.symbol_infos = {}
-
-    -- symbol position under the cursor of the source file
-    -- at the moment before opening the symbol outline
     self.source_open_row = -1
-
-    -- the final content to be written to the buffer
     self.presentings = {}
-
-    -- the length of each string element in each line of
-    -- the final content to be written into the buffer
     self.presentings_item_lens = {}
-
     self.outline_type = ""
-
     self.presentings_line_kinds = {}
-
     self.jump_positions = {}
-
-    -- refresh signal
     self.is_refresh = false
-
-    -- store the symbol outline win handle needed to be refreshed
     self.refresh_outline_win = -1
-
-    -- store the symbol outline buf handle needed to be refreshed
     self.refresh_outline_buf = -1
-
     return self
 end
 
--- get window handle by buffer name in the current tabpage
+-- find a window by buffer name in the current tab page
 function SymbolOutline:get_win_buf_by(buf_name)
+    if type(buf_name) ~= 'string' then
+        return -1, -1
+    end
     local buf = vim.fn.bufnr(buf_name)
     if buf == -1 then
         return -1, -1
@@ -546,23 +517,17 @@ function SymbolOutline:get_win_buf_by(buf_name)
     return -1, -1
 end
 
--- init vars
----@interface
-function SymbolOutline:init_symbol_infos() end
-
+-- initialize the variables
 function SymbolOutline:inits(source_buf)
     self:init_symbol_infos()
     self.presentings = {}
     self.presentings_item_lens = {}
     self.jump_positions = {}
     vim.t.jump_buf_name = vim.api.nvim_buf_get_name(source_buf)
-    vim.t.focused_symbol_ns = vim.api.nvim_create_namespace("FocusedSymbol" .. vim.t.lsp_extension_tabpage_tag)
+    vim.t.focused_symbol_ns = vim.api.nvim_create_namespace("FocusedSymbol" .. tab_tag())
 end
 
--- parse lsp response to get the symbol_infos
----@interface
-function SymbolOutline:add_symbol_info(i) end
-
+-- parse the LSP response into symbol_infos
 function SymbolOutline:parse(response, indent_num)
     for i = 1, #response do
         local symbol = response[i]
@@ -570,7 +535,7 @@ function SymbolOutline:parse(response, indent_num)
         local name = symbol["name"]
         local detail = symbol["detail"]
         if detail ~= nil then
-            -- Removing line breaks from details
+            -- strip newlines from detail
             detail = detail:gsub("\n", ""):gsub("%s+", " ")
         else
             detail = ""
@@ -596,7 +561,7 @@ end
 function SymbolOutline:merge_same_kind(kind_index, cur_sequence)
     local bottem = markers[1]
     local middle = markers[2]
-    -- symbol_infos indexes
+    -- indexes into symbol_infos
     local kind = 2
     local name = 3
     local detail = 4
@@ -649,10 +614,10 @@ function SymbolOutline:merge_same_kind(kind_index, cur_sequence)
 end
 
 function SymbolOutline:get_indent_markers(cur, prev, indent_markers)
-    -- symbol_infos indexes
+    -- indexes into symbol_infos
     local indent_num = 1
     local is_end = 7
-    -- indent_markers
+    -- indent markers
     local bottem = markers[1]
     local middle = markers[2]
     local vert = markers[3]
@@ -661,38 +626,34 @@ function SymbolOutline:get_indent_markers(cur, prev, indent_markers)
     local cur_indent = cur[indent_num]
     local prev_is_end = prev[is_end]
     local cur_is_end = cur[is_end]
-    if cur_indent == 0 then -- 如果是第一列 indent
+    if cur_indent == 0 then -- top-level indent
         return {}
     end
-    if cur_is_end then -- 如果是这一个 indent 里面的最后一个
+    if cur_is_end then -- last item on this indent level
         indent_markers[cur_indent] = bottem
-    else -- 如果不是这一个 indent 里面的最后一个
+    else -- not the last item on this indent level
         indent_markers[cur_indent] = middle
     end
-    -- 如果与上一个是处于同一个 indent
+    -- same indent level as the previous item
     if prev_indent == cur_indent then
         return indent_markers
     end
-    if cur_indent < prev_indent then -- 如果不是上一个的孩子，而是上一个的长辈，但是辈分不清楚
+    if cur_indent < prev_indent then -- back to an outer level (ancestor)
         for i = cur_indent + 1, #indent_markers do
             indent_markers[i] = nil
         end
         return indent_markers
     end
-    -- 如果不是与上一个处于同一个 indent
-    if prev_is_end then -- 如果上一个是它那一层的最后一个
+    -- different indent level from the previous item
+    if prev_is_end then -- previous level was its last item
         indent_markers[prev_indent] = spaces
-    else -- 如果上一个不是它那一层的最后一个
+    else -- previous level was not its last item
         indent_markers[prev_indent] = vert
     end
     return indent_markers
 end
 
--- splicing of each line of symbol outline content
----@interface
-function SymbolOutline:join() end
-
--- open symbol outline win
+-- open the symbol outline window
 function SymbolOutline:open_outline_win()
     local outline_tabpage = -1
     local outline_name = ""
@@ -704,7 +665,7 @@ function SymbolOutline:open_outline_win()
         outline_buf = self.refresh_outline_buf
     else
         outline_tabpage = vim.api.nvim_get_current_tabpage()
-        outline_name = "SymbolOutline" .. vim.t.lsp_extension_tabpage_tag
+        outline_name = "SymbolOutline" .. tab_tag()
         outline_win, outline_buf = self:get_win_buf_by(outline_name)
         if outline_win == -1 then
             vim.cmd("bot 45vs")
@@ -727,17 +688,14 @@ function SymbolOutline:open_outline_win()
     return outline_win, outline_buf
 end
 
--- write buffer
+-- write the content into the buffer
 function SymbolOutline:write(outline_buf)
     vim.api.nvim_buf_set_lines(outline_buf, 0, -1, false, self.presentings)
 end
 
--- highlight the symbol outline
----@interface
-function SymbolOutline:get_icon_color_index(line, kind) end
-
+-- add highlights to the symbol outline
 function SymbolOutline:highlight(outline_buf)
-    -- presentings_line_lens indexes
+    -- indexes into presentings_line_lens
     local indent_num = 1
     local kind = 2
     local name = 3
@@ -748,7 +706,7 @@ function SymbolOutline:highlight(outline_buf)
         -- indent
         local indent_num_len = len[indent_num]
         vim.api.nvim_buf_add_highlight(outline_buf, -1, "SymbolIndent", line - 1, 0, indent_num_len)
-        -- kind
+        -- icon
         local hl_start_col = len[indent_num]
         local hl_end_col = len[kind] + hl_start_col
         local icon_color = icon_colors[self:get_icon_color_index(line, kind)]
@@ -760,20 +718,17 @@ function SymbolOutline:highlight(outline_buf)
         -- detail
         hl_start_col = hl_end_col + 1
         hl_end_col = len[detail] + hl_start_col
-        vim.api.nvim_buf_add_highlight(outline_buf, -1, "SymbolDetial", line - 1, hl_start_col, hl_end_col)
-        -- kind_name
+        vim.api.nvim_buf_add_highlight(outline_buf, -1, "SymbolDetail", line - 1, hl_start_col, hl_end_col)
+        -- kind name
         hl_start_col = hl_end_col + 1
         hl_end_col = len[kind_name] + hl_start_col
         vim.api.nvim_buf_add_highlight(outline_buf, -1, "SymbolKindName", line - 1, hl_start_col, hl_end_col)
     end
 end
 
--- depend on open_position
----@interface
-function SymbolOutline:locate_open_position_in(outline_win) end
+-- locate the cursor's symbol in the current outline window (each subclass implements this)
 
-
--- jump to the symbol in the source file
+-- jump to the matching symbol in the source file
 function SymbolOutline:jump()
     local jump_buf_name = vim.t.jump_buf_name
     local cur_symbol_row = vim.api.nvim_win_get_cursor(0)[1]
@@ -801,7 +756,7 @@ function SymbolOutline:jump()
     vim.api.nvim_buf_add_highlight(jump_buf, focused_symbol_ns, "FocusedSymbol", jump_row, jump_col, -1)
 end
 
--- refresh symbol outline
+-- refresh the symbol outline
 function SymbolOutline:refresh()
     local jump_win, _ = self:get_win_buf_by(vim.t.jump_buf_name)
     if jump_win == -1 then
@@ -830,7 +785,7 @@ function SymbolOutline:return_immediately()
         return false
     end
     local outline_tabpage = vim.api.nvim_get_current_tabpage()
-    local outline_win, _ = self:get_win_buf_by("SymbolOutline" .. vim.t.lsp_extension_tabpage_tag)
+    local outline_win, _ = self:get_win_buf_by("SymbolOutline" .. tab_tag())
     if outline_win == -1 then
         return false
     end
@@ -842,7 +797,7 @@ function SymbolOutline:return_immediately()
     return true
 end
 
--- open symbol outline
+-- open the symbol outline
 function SymbolOutline:open(source_win)
     local source_buf = vim.api.nvim_win_get_buf(source_win)
     self.source_open_row = vim.api.nvim_win_get_cursor(source_win)[1]
@@ -850,12 +805,8 @@ function SymbolOutline:open(source_win)
         return
     end
     vim.t.outline_type = self.outline_type
-    vim.lsp.buf_request(
-        source_buf,
-        "textDocument/documentSymbol",
-        { textDocument = vim.lsp.util.make_text_document_params() },
-        function(_, response)
-            if response[1] == nil then
+    request_document_symbol(source_buf, function(response)
+            if response == nil or response[1] == nil then
                 print(">> No Symbols But LSP Is Working!")
                 return
             end
@@ -873,26 +824,31 @@ function SymbolOutline:open(source_win)
                 group = group,
                 buffer = 0,
                 callback = function ()
-                    local _, jump_buf = self:get_win_buf_by(vim.t.jump_buf_name)
+                    local name = vim.t.jump_buf_name
+                    if name == nil or vim.t.focused_symbol_ns == nil then
+                        return
+                    end
+                    local win, jump_buf = self:get_win_buf_by(name)
+                    if win == -1 or jump_buf == -1 then
+                        return
+                    end
                     vim.api.nvim_buf_clear_namespace(jump_buf, vim.t.focused_symbol_ns, 0, -1)
                 end,
             })
-        end
-    )
+        end)
 end
 
 
 
 
 function SymbolOutlineNested:new()
-    self = inherit(SymbolOutline:new(), self)
+    local self = setmetatable(SymbolOutline:new(), { __index = SymbolOutlineNested })
     self.outline_type = "nested"
     return self
 end
 
 ---@override init_symbol_infos
 function SymbolOutlineNested:init_symbol_infos()
-    self.outline_type = "sorted"
     self.symbol_infos = {}
 end
 
@@ -905,7 +861,7 @@ end
 function SymbolOutlineNested:join()
     local indent_markers = {}
     local prev = {}
-    -- symbol_infos indexes
+    -- indexes into symbol_infos
     local kind = 2
     local name = 3
     local detail = 4
@@ -944,7 +900,7 @@ end
 function SymbolOutlineNested:locate_open_position_in(outline_win)
     local jump_positions = vim.t.jump_positions
     local left, right = 1, #jump_positions
-    local result = -1  -- 用于存储符合条件的索引
+    local result = -1  -- index of the best match so far
     local target = self.source_open_row - 1
 
     while left <= right do
@@ -952,10 +908,10 @@ function SymbolOutlineNested:locate_open_position_in(outline_win)
         local jump_row = jump_positions[mid][1]
 
         if jump_row == target then
-            result = mid  -- 找到精确匹配的索引
+            result = mid  -- exact match found
             break
         elseif jump_row < target then
-            result = mid  -- 记录当前满足条件的最大索引
+            result = mid  -- remember the closest match below target
             left = mid + 1
         else
             right = mid - 1
@@ -981,7 +937,8 @@ end, {})
 
 
 function SymbolOutlineSorted:new()
-    self = inherit(SymbolOutline:new(), self)
+    local self = setmetatable(SymbolOutline:new(), { __index = SymbolOutlineSorted })
+    self.outline_type = "sorted"
     return self
 end
 
@@ -1045,7 +1002,7 @@ end, {})
 
 -- +-----------------------------------------------+
 -- |                                               |
--- |                  LSP CONTEXT                  |
+-- |             TOP CODE LOCATION BAR             |
 -- |                                               |
 -- +-----------------------------------------------+
 
@@ -1166,11 +1123,7 @@ end
 
 function LspContext:update()
     self.is_locked = true
-    vim.lsp.buf_request(
-        0,
-        "textDocument/documentSymbol",
-        { textDocument = vim.lsp.util.make_text_document_params() },
-        function(_, response)
+    request_document_symbol(0, function(response)
             if response == nil or response[1] == nil then
                 return
             end
@@ -1180,26 +1133,25 @@ function LspContext:update()
             self:fill()
             self.is_locked = false
             self:display()
-        end
-    )
+        end)
 end
 
 function LspContext:schedule(task)
-    local timer = vim.loop.new_timer()
-    local scheduled_task = vim.schedule_wrap(function()
-        timer:stop()
-        task()
-    end)
-    timer:start(0, 0, scheduled_task)
+    -- handle only the last request within 250ms so typing does not run a full documentSymbol each time
+    local token = (vim.b.lsp_context_token or 0) + 1
+    vim.b.lsp_context_token = token
+    vim.defer_fn(function()
+        if vim.b.lsp_context_token == token then
+            task()
+        end
+    end, LSP_DELAY.context_debounce_ms)
 end
 
--- 设置高亮组
-vim.cmd([[
-    hi! link WinBar CursorLine
-    hi! link WinBarNC CursorLine
-]])
+-- set up the highlight groups
+vim.api.nvim_set_hl(0, 'WinBar', { link = 'CursorLine' })
+vim.api.nvim_set_hl(0, 'WinBarNC', { link = 'CursorLine' })
 
--- 创建自动命令组
+-- create the autocmd group
 local lsp_context_group = vim.api.nvim_create_augroup("LspContext", { clear = true })
 
 vim.api.nvim_create_autocmd({"BufEnter", "LspAttach"}, {
