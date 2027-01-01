@@ -5,10 +5,18 @@
 " +-----------------------------------------------+
 
 
-colorscheme retrobox
+" This file has multi-byte symbols; set UTF-8 or a latin1 locale throws E1511/E1512/E595
+set encoding=utf-8
+scriptencoding utf-8
+
+" retrobox ships with Neovim / Vim 9.2; older versions just skip it
+silent! colorscheme retrobox
+
+" Enable syntax and filetype; Vim needs it explicit or omnifunc/indentexpr stay empty
 if !has('nvim')
     syntax on
 endif
+filetype plugin indent on
 
 " +-----------------------------------------------+
 " |                                               |
@@ -17,13 +25,18 @@ endif
 " +-----------------------------------------------+
 
 
-" let g:config_path=expand("<sfile>:p:h")
-" exec "source ".g:config_path."/lsp.lua"
+" Neovim loads lsp.lua from the same folder; Vim has no LSP, so skip
+if has('nvim')
+    let s:lsp_path = expand('<sfile>:p:h') . '/lsp.lua'
+    if filereadable(s:lsp_path)
+        execute 'luafile ' . fnameescape(s:lsp_path)
+    endif
+endif
 
 
 " +-----------------------------------------------+
 " |                                               |
-" |              BASIC SETS AND MAPS              |
+" |          BASIC SETTINGS AND MAPPINGS          |
 " |                                               |
 " +-----------------------------------------------+
 
@@ -33,7 +46,7 @@ nnoremap <Space> :call <SID>SpacePrefix()<CR>
 
 function! s:SpacePrefix()
     echo "Waiting for next key after <Space> ... "
-    let l:key = nr2char(getchar())  " 等待输入一个字符
+    let l:key = nr2char(getchar())  " wait for one key
     redraw
     echo "Pressed '<Space>".l:key."'"
     if has_key(s:SpacePrefixDict, l:key)
@@ -51,47 +64,60 @@ if !empty($MSYSTEM)
     let s:rgPathSeparator = '//'
 endif
 
-" case insensitive
+" Ignore case
 set ignorecase
 
-" only support command mode, no click
+" Enable the mouse in all modes, clicks included
 set mouse=a
+
+" Mouse: Ctrl+Left jumps to definition; side buttons (back/forward) = C-o / C-i
+nnoremap <silent> <C-LeftMouse> :call <SID>CtrlClickDefinition()<CR>
+nnoremap <silent> <X1Mouse> <C-o>
+nnoremap <silent> <X2Mouse> <C-i>
+
+function! s:CtrlClickDefinition()
+    if has('nvim') && luaeval('#vim.lsp.get_clients({bufnr=0})') != 0
+        lua vim.lsp.buf.definition()
+    else
+        execute "silent! normal! \<C-]>"
+    endif
+endfunction
 
 let $LANG = 'en_US'
 
-" let tap become four spaces
+" Turn a Tab into four spaces
 set expandtab
 
-" indent
+" Auto-indent new lines
 set autoindent
 set cindent
 
-" auto sync
+" Reload files changed outside Vim
 set autoread
 
-" disable error bells
+" Silence the error bell
 set noerrorbells
 set novisualbell
 
-" set double key separation time
+" How long to wait for the next key
 set timeoutlen=200
 
-" set no swap file
+" Do not create swap files
 set noswapfile
 
 set cursorline
 set cursorlineopt=number
 
-" show pressed keys in vim normal mode statusline
+" Show keys being typed in the status line
 set showcmd
 
-" When scrolling vertically, the cursor is kept 5 rows away from the top/bottom
+" Keep 5 lines above/below the cursor when scrolling
 ""set scrolloff=5
 
-" Notice : nvim has remove these features
-" Use a line cursor within insert mode and a block cursor everywhere else.
+" Note: nvim removed these features
+" Bar cursor in insert mode, block cursor elsewhere
 "
-" Reference chart of values:
+" Value reference:
 "   Ps = 0  -> blinking block.
 "   Ps = 1  -> blinking block (default).
 "   Ps = 2  -> steady block.
@@ -103,10 +129,17 @@ let &t_SI = "\e[6 q"
 let &t_EI = "\e[2 q"
 
 
-" jump to the last position when reopening a file
+" Jump back to the last cursor position on open (skip if out of range)
+function! s:RestoreLastCursorPos()
+    let l:last = line("'\"")
+    if l:last > 0 && l:last <= line('$')
+        call setpos('.', getpos("'\""))
+    endif
+endfunction
+
 augroup resCur
   autocmd!
-  autocmd BufReadPost * call setpos(".", getpos("'\""))
+  autocmd BufReadPost * call s:RestoreLastCursorPos()
 augroup END
 
 set jumpoptions=stack
@@ -114,20 +147,20 @@ set jumpoptions=stack
 set incsearch
 set hlsearch
 
-" show line number
+" Show line numbers
 set number
 set relativenumber
 
 
 if has('nvim') && exists('$TMUX')
-    " share system clipboard
+    " Share the system clipboard
     set clipboard+=unnamedplus,unnamed
     vnoremap y "+y
     vnoremap d "+d
     vnoremap p "+p
     vnoremap yy "+yy
     vnoremap dd "+dd
-    
+
     nnoremap y "+y
     nnoremap d "+d
     nnoremap p "+p
@@ -135,13 +168,12 @@ if has('nvim') && exists('$TMUX')
     nnoremap dd "+dd
 endif
 
-" visual block short-cut
-nnoremap vv <C-v>
+" Visual block shortcuts
 
-" paste in command mod
+" Paste in command-line mode
 cnoremap <C-p> <C-r>"
 
-" show current buffer path
+" Show the full path of the current buffer
 cnoreabbrev bp echo expand("%:p:h")
 
 if has('nvim')
@@ -153,7 +185,7 @@ else
 endif
 
 
-" auto pair ---------------------------------------------------------------------------------------
+" Auto-close brackets ---------------------------------------------------------------------------------------
 inoremap { {}<Left>
 inoremap ( ()<Left>
 inoremap [ []<Left>
@@ -161,8 +193,8 @@ inoremap ' ''<Left>
 inoremap " ""<Left>
 inoremap ` ``<Left>
 
-" {} and () completion when press enter in the middle of them
-" Part of path autocompletion also included in this function
+" Pressing Enter between {} or () expands them
+" This function also completes paths
 function! s:InsertCRBrace()
     let l:frontChar = getline('.')[col('.') - 2]
     if l:frontChar == "{" || l:frontChar == "("
@@ -181,9 +213,9 @@ endfunction
 inoremap <expr> <CR> <SID>InsertCRBrace()
 
 
-" map ;; to esc -----------------------------------------------------------------------------------
+" Map ;; to Esc -----------------------------------------------------------------------------------
 function! s:ESC_IMAP()
-    " If the char in front the cursor is ";"
+    " When the char before the cursor is ;
     if getline('.')[col('.') - 2]== ";"
         return "\<BS>\<C-c>"
     else
@@ -198,7 +230,7 @@ xnoremap ;; <C-c>
 cnoremap ;; <C-c>
 onoremap ;; <C-c>
 
-" exit windows
+" Leave the terminal window
 tnoremap ;; <C-\><C-n>
 
 function! s:ActionBeforeTermianlOpen()
@@ -207,7 +239,7 @@ function! s:ActionBeforeTermianlOpen()
 endfunction
 
 if has('nvim')
-    " internal terminal settings
+    " Built-in terminal settings
     augroup internal_terminal
         autocmd!
         autocmd TermOpen * call s:ActionBeforeTermianlOpen() | call feedkeys("i")
@@ -224,11 +256,11 @@ endif
 nnoremap <silent><S-Tab> :tabnext<CR>
 
 
-" switch windows -----------------------------------------------------------------------------------
+" Switch windows -----------------------------------------------------------------------------------
 let s:SpacePrefixDict['w']='wincmd w'
 
 
-" Search only in displayed scope -------------------------------------------------------------------
+" Search only in the visible screen area -------------------------------------------------------------------
 function! s:LimitSearchScope()
     let l:top = line('w0') - 1
     let l:bottom = line('w$') + 1
@@ -236,17 +268,20 @@ function! s:LimitSearchScope()
     call feedkeys("/\\%>".l:top."l".@/."\\%<".l:bottom."l\<CR>")
 endfunction
 
+function! s:get_script_sid()
+    return matchstr(expand('<sfile>'), '<SNR>\d\+_')
+endfunction
+let s:sid = s:get_script_sid()
+
 function! s:QuickMovement()
     let l:top = line('w0')
     let l:bottom = line('w$')
     let l:toLefts=""
-    let l:suffix="/ | LimitSearchScope"
+    let l:suffix="/ | call ".s:sid."LimitSearchScope()"
     let l:toLefts=repeat("\<Left>",strlen(l:suffix))
     call feedkeys(":silent! ".l:top.",".l:bottom."g/".l:suffix.l:toLefts)
 endfunction
 
-command! LimitSearchScope call s:LimitSearchScope()
-nnoremap <silent> f :call <SID>QuickMovement()<CR>
 
 
 function! s:SearchList()
@@ -254,10 +289,9 @@ function! s:SearchList()
     let l:toLefts=repeat("\<Left>",strlen(l:suffix))
     call feedkeys(":vimgrep /".l:suffix.l:toLefts)
 endfunction
-nnoremap <silent> s :call <SID>SearchList()<CR>
 
 
-" highlight settings -------------------------------------------------------------------------------
+" Highlight settings -------------------------------------------------------------------------------
 hi! def link FocusCurMatch DiffText
 function! s:StressCurMatch()
     let l:target = '\c\%#'.@/
@@ -266,17 +300,24 @@ endfunction
 
 function! s:ToggleHlsearch()
     if @/==''
-        let @/=@s 
+        let @/=@s
     else
         let @/=""
         call clearmatches()
     endif
 endfunction
 
-" centre the screen on the current search result
+" Center the current search result
 nnoremap <silent> n n:call <SID>StressCurMatch()<CR>
 nnoremap <silent> N N:call <SID>StressCurMatch()<CR>
-let s:SpacePrefixDict[' ']='call s:ToggleHlsearch()'
+function! s:BlockVisual()
+    execute "normal! \<C-v>"
+endfunction
+
+let s:SpacePrefixDict['h']='call s:ToggleHlsearch()'
+let s:SpacePrefixDict['f']='call s:QuickMovement()'
+let s:SpacePrefixDict['s']='call s:SearchList()'
+let s:SpacePrefixDict['v']='call s:BlockVisual()'
 cnoremap <silent><expr> <CR> getcmdtype() =~ '[/?]' ?
     \ '<CR>:let @s=@/<CR>
         \:call <SID>StressCurMatch()<CR>' :
@@ -284,7 +325,7 @@ cnoremap <silent><expr> <CR> getcmdtype() =~ '[/?]' ?
 " cnoremap <silent><expr> <CR> getcmdtype() =~ '[/?]' ? '<CR>:call StressCurMatch()<CR>' : '<CR>'
 
 
-" wild* settings -----------------------------------------------------------------------------------
+" Wildcard completion settings -----------------------------------------------------------------------------------
 set wildmenu
 set wildoptions=pum
 set wildcharm=<Tab>
@@ -296,25 +337,22 @@ if has('nvim')
 endif
 
 
-" quick action to move the cursor to the begin or end of the line
+" Quickly move the cursor to the start or end of a line
 nnoremap <expr>0 col('.') == 1 ? '$' : '0'
 vnoremap <expr>0 col('.') == 1 ? '$' : '0'
 
-" move code block up or down
+" Move the current line or block up/down
 nnoremap <silent><S-Down> :m .+1<CR>==
 nnoremap <silent><S-Up> :m .-2<CR>==
 vnoremap <silent><S-Down> :m '>+1<CR>gv=gv
 vnoremap <silent><S-Up> :m '<-2<CR>gv=gv
 
-" %s/\s\+$//e
-function! s:RmTrailingSpace()
-    %s/\s\+$//e
-endfunction
-
-command! RmTrailingSpace call s:RmTrailingSpace()
+" Strip trailing whitespace on every line
+" Simplified: no wrapper function, one line does it (e means no error if nothing matches)
+command! Rts silent! %s/\s\+$//e
 
 
-" spetial chars
+" Show special characters
 set fillchars+=eob:\ 
 set fillchars+=vert:\│
 
@@ -328,19 +366,23 @@ function! s:SetListchars(tabLen)
 endfunction
 
 function! s:SetTabLen(n)
+    if a:n !~# '^\d\+$' || str2nr(a:n) <= 0
+        echo ">> Tl expects a positive integer, e.g. :Tl 4"
+        return
+    endif
     call s:SetListchars(a:n)
-    " tab settings
+    " Tab settings
     exec "set tabstop=".a:n
     exec "set shiftwidth=".a:n
     exec "set softtabstop=".a:n
 endfunction
-command! -nargs=1 Tl call s:SetTabLen(<args>)
+command! -nargs=1 Tl call s:SetTabLen(<q-args>)
 Tl 4
 
 
-" Break line at predefined characters
+" Break lines at set characters
 set linebreak
-" Character to show before the lines that have been soft-wrapped
+" Symbol shown at the start of wrapped lines
 set showbreak=\ \↪\ 
 
 set nowrap
@@ -348,33 +390,21 @@ set nowrap
 
 " +-----------------------------------------------+
 " |                                               |
-" |                AUTO COMPLETION                |
+" |                AUTOCOMPLETION                 |
 " |                                               |
 " +-----------------------------------------------+
 
 
 set completeopt=menuone,noselect
-" hide commplete info under the statusline
+" Hide completion info messages
 set shortmess+=c
 
-" Completion Timeout Handler
-function! s:CT(timer)
-    if !pumvisible() 
-        call feedkeys("\<C-n>", "n") 
-    endif
-endfunction
-
+" LSP buffers: the work is done in Lua (cached candidates + local filtering)
 function! s:OpenLSPCompletion()
-    if v:char =~ '[A-Za-z_.:>]' && !pumvisible()
-        if &omnifunc == ''
-            call feedkeys("\<C-n>", "n")
-            return
-        endif
-        call feedkeys("\<C-x>\<C-o>", "n")
-        call timer_start(500, "s:CT")
-    endif
+    call luaeval('NvimConfCompleteAuto()')
 endfunction
 
+" No LSP here: fall back to Vim keyword completion
 function! s:OpenNoLSPCompletion()
     if v:char =~ '[A-Za-z_]' && !pumvisible()
         call feedkeys("\<C-n>", "n")
@@ -418,43 +448,51 @@ augroup openFilePathCompletion
     autocmd InsertCharPre * silent! call s:OpenFilePathCompletion()
 augroup END
 
-" use tab for navigating the autocomplete menu
+" Move through the completion menu with Tab
 inoremap <expr> <Tab> pumvisible() ? "\<C-n>" : "\<Tab>"
 " inoremap <expr> <S-TAB> pumvisible() ? "\<C-p>" : "\<S-Tab>"
 
-" use up and down keys for navigating the autocomplete menu
+" Move through the completion menu with Up/Down
 inoremap <expr> <Down> pumvisible() ? "\<C-n>" : "\<Down>"
 inoremap <expr> <Up> pumvisible() ? "\<C-p>" : "\<Up>"
 
 
 " +-----------------------------------------------+
 " |                                               |
-" |                 CODE FORMATER                 |
+" |                CODE FORMATTER                 |
 " |                                               |
 " +-----------------------------------------------+
 
 
 function! s:FormatCodes(formatCmd,formatArgs)
     if !executable(a:formatCmd)
-        echo ">>  "a:formatCmd. " formater not found"
+        echo ">>  " . a:formatCmd . " formater not found"
         return
     endif
-    execute "%!".a:formatCmd." ".a:formatArgs
+    let l:input = join(getline(1, '$'), "\n")
+    let l:result = systemlist(a:formatCmd . ' ' . a:formatArgs, l:input)
+    if v:shell_error != 0
+        echo ">> Format failed (exit " . v:shell_error . "): " . a:formatCmd
+        return
+    endif
+    let l:view = winsaveview()
+    silent %delete _
+    call setline(1, l:result)
+    call winrestview(l:view)
 endfunction
 
 augroup codeFormat
     autocmd!
-    autocmd Filetype python command! -buffer Format silent! call s:FormatCodes('autopep8','-')
-    ""autocmd Filetype c,cpp,objc,objcpp,cuda,proto command! -buffer Format silent! call FormatCodes('clang-format','-style="{IndentWidth: 4}"')
-    autocmd Filetype c,cpp,objc,objcpp,cuda,proto,cs,java command! -buffer Format silent! call s:FormatCodes('astyle','--style=google 2>/dev/null')
-    autocmd Filetype lua command! -buffer Format silent! execute s:FormatCodes('stylua','- --indent-type Spaces --indent-width 4')
-    autocmd Filetype yaml command! -buffer Format execute s:FormatCodes('yamlfmt','--formatter indent=4')
+    autocmd FileType python command! -buffer Format silent! call s:FormatCodes('autopep8','-')
+    autocmd FileType c,cpp,objc,objcpp,cuda,proto,cs,java command! -buffer Format silent! call s:FormatCodes('astyle','--style=google 2>/dev/null')
+    autocmd FileType lua command! -buffer Format silent! call s:FormatCodes('stylua','- --indent-type Spaces --indent-width 4')
+    autocmd FileType yaml command! -buffer Format silent! call s:FormatCodes('yamlfmt','--formatter indent=4')
 augroup END
 
 
 " +-----------------------------------------------+
 " |                                               |
-" |     REDIRECT CMD OUTPUT AND SELF-QUICKFIX     |
+" |   REDIRECT CMD OUTPUT AND BUILT-IN QUICKFIX   |
 " |                                               |
 " +-----------------------------------------------+
 
@@ -499,8 +537,13 @@ function! s:ShowRootDir()
     echo t:rootDir
 endfunction
 
+" Is the window id still valid
+function! s:WinValid(id)
+    return a:id != 0 && win_id2tabwin(a:id)[1] != 0
+endfunction
+
 function! s:OpenRedirWindow()
-    if win_id2tabwin(t:redirWinid)[1] != 0
+    if s:WinValid(t:redirWinid)
         call win_gotoid(t:redirWinid)
         return
     end
@@ -510,35 +553,42 @@ function! s:OpenRedirWindow()
 endfunction
 
 function! s:QuitRedirWindow()
-    if win_id2tabwin(t:redirWinid)[1] != 0
+    if s:WinValid(t:redirWinid)
         call win_execute(t:redirWinid, 'close')
         return
     end
     echo ">> No OpenRedirWindow!"
 endfunction
 
-function! s:JumpWhenPressEnter(locateTargetFunctionName)
+function! s:JumpWhenPressEnter()
+    " Key: take the locator first (still in the result window, so b: is the result buffer);
+    " after switching to the preview, b: is another buffer and throws E121
+    let l:LocateFn = get(b:, 'RedirLocateFn', 0)
     let t:redirLocateTarget=getline('.')
-    if win_id2tabwin(t:redirPreviewWinid)[1] == 0
+    if !s:WinValid(t:redirPreviewWinid)
         top sp
         let t:redirPreviewWinid = win_getid()
     else
         call win_gotoid(t:redirPreviewWinid)
     endif
-    call function(a:locateTargetFunctionName)()
+    if type(l:LocateFn) == v:t_func
+        call call(l:LocateFn, [])
+    endif
 endfunction
 
-function! s:JumpWhenPressJOrK(direction,locateTargetFunctionName)
-    if win_id2tabwin(t:redirWinid)[1] == 0
+function! s:JumpWhenPressJOrK(direction)
+    if !s:WinValid(t:redirWinid)
         return
     endif
-    call win_execute(t:redirWinid, "exec 'normal! '.a:direction | call s:JumpWhenPressEnter(a:locateTargetFunctionName)")
+    call win_execute(t:redirWinid, "exec 'normal! '.a:direction | call s:JumpWhenPressEnter()")
 endfunction
 
-function! s:MapRedirPreview(locateTargetFunctionName)
-    exec "nnoremap <buffer><silent><CR> :call <SID>JumpWhenPressEnter('".a:locateTargetFunctionName."')<CR>"
-    exec "nnoremap <silent><C-Down> :call <SID>JumpWhenPressJOrK('+', '".a:locateTargetFunctionName."')<CR>"
-    exec "nnoremap <silent><C-Up> :call <SID>JumpWhenPressJOrK('-', '".a:locateTargetFunctionName."')<CR>"   
+function! s:MapRedirPreview(locateFn)
+    " Store the function in a buffer variable; no need to call it by name
+    let b:RedirLocateFn = a:locateFn
+    nnoremap <buffer><silent><CR> :call <SID>JumpWhenPressEnter()<CR>
+    nnoremap <silent><C-Down> :call <SID>JumpWhenPressJOrK('+')<CR>
+    nnoremap <silent><C-Up> :call <SID>JumpWhenPressJOrK('-')<CR>
     call s:UnmapRedirPreview()
 endfunction
 
@@ -562,12 +612,12 @@ augroup END
 
 augroup redirBufWinLeave
     autocmd!
-    autocmd BufWinLeave * silent! call clearmatches(t:redirPreviewWinid)
+    autocmd BufWinLeave * if s:WinValid(get(t:, 'redirPreviewWinid', 0)) | silent! call clearmatches(t:redirPreviewWinid) | endif
 augroup END
 
 augroup redirCursorLine
     autocmd!
-    autocmd Filetype redirWindows setlocal cursorlineopt=line
+    autocmd FileType redirWindows setlocal cursorlineopt=line
 augroup END
 
 hi def link RedirFocusCurMatch DiffChange
@@ -580,7 +630,7 @@ hi def link RedirFocusCurMatch DiffChange
 " +-----------------------------------------------+
 
 
-" Go to the buffer on line
+" Jump to the buffer for this line in the list
 function! s:BufferListLocateTarget()
     let l:bufNum=split(t:redirLocateTarget,"\ ")[0]
     try
@@ -612,19 +662,33 @@ function! s:BufferListDeleteBuf()
     endif
 endfunction
 
-" redirect the command output to a buffer
-function! s:BufferListRedir()
+" Set up the redir preview window once (was three copies)
+function! s:PrepRedirBuffer(name, pattern)
     call s:OpenRedirWindow()
-    exec "edit BufferList".win_getid()
+    exec "edit " . a:name . win_getid() . "\ ->\ " . a:pattern
     setlocal buftype=nofile bufhidden=wipe nobuflisted noswapfile cursorline filetype=redirWindows
     setlocal modifiable
-    silent! put = execute('buffers')
+endfunction
+
+" Common finish: drop a leading blank line, optionally prefix the root, lock the buffer, bind preview keys
+function! s:FinishRedirBuffer(locateFn, prefixRoot)
     exec "normal! gg"
-    while getline('.') == ""
+    if getline('.') == ""
         exec "normal! dd"
-    endwhile
+    endif
+    if a:prefixRoot != ""
+        exec "%s/^/" . escape(a:prefixRoot . '/', '/')
+        exec "normal! gg"
+    endif
     setlocal nomodifiable
-    call s:MapRedirPreview('s:BufferListLocateTarget')
+    call s:MapRedirPreview(a:locateFn)
+endfunction
+
+" Redirect command output into a buffer
+function! s:BufferListRedir()
+    call s:PrepRedirBuffer('BufferList', '')
+    silent! put = execute('buffers')
+    call s:FinishRedirBuffer(function('s:BufferListLocateTarget'), '')
     nnoremap <buffer>dd :call <SID>BufferListDeleteBuf()<CR>
 endfunction
 
@@ -633,12 +697,12 @@ let s:SpacePrefixDict['l']='call s:BufferListRedir()'
 
 " +-----------------------------------------------+
 " |                                               |
-" |    FUZZY FILE SEARCH WITH RIPGREP REDIRECT    |
+" |        FUZZY FILE SEARCH WITH RIPGREP         |
 " |                                               |
 " +-----------------------------------------------+
 
 
-" Fuzzy Match filenames -----------------------------------------------------------------------------
+" Fuzzy-match file names -----------------------------------------------------------------------------
 function! s:FileSearchLocateTarget()
     if filereadable(t:redirLocateTarget)
         exec "edit ".t:redirLocateTarget
@@ -647,49 +711,43 @@ function! s:FileSearchLocateTarget()
     endif
 endfunction
 
-" redirect the command output to a buffer
+" Redirect command output into a buffer
 function! s:FileSearchRedir(cmd)
-    call s:OpenRedirWindow()
-    exec "edit FuzzyFilenameSearch".win_getid()."\ ->\ ".t:fileSubStr
-    setlocal buftype=nofile bufhidden=wipe nobuflisted noswapfile cursorline filetype=redirWindows
-    setlocal modifiable
-    exec "tc ".t:rootDir
-    exec "read ".a:cmd
-    exec "normal! gg"
-    if getline('.') == ""
-        exec "normal! dd"
-    endif
-    exec "%s/^/".escape(t:rootDir.'/','/')
-    exec "normal! gg"
-    setlocal nomodifiable
-    call s:MapRedirPreview('s:FileSearchLocateTarget')
+    call s:PrepRedirBuffer('FuzzyFilenameSearch', t:filePattern)
+    exec "tc " . t:rootDir
+    exec "read " . a:cmd
+    call s:FinishRedirBuffer(function('s:FileSearchLocateTarget'), t:rootDir)
     echo t:rootDir
 endfunction
 
-" Show Files fuzzily searched with git
-function! s:FileSearchWithGit(substr)
-    let t:fileSubStr=a:substr
-    exec "FileSearchRedir !rg --files --path-separator ".s:rgPathSeparator." \| rg --ignore-case ".a:substr
+function! s:WordSearchRedir(cmd)
+    call s:PrepRedirBuffer('RipgrepWordSearch', t:wordPattern)
+    exec "tc " . t:rootDir
+    exec "read " . a:cmd
+    silent! exec "%s/\r//ge"
+    call s:FinishRedirBuffer(function('s:WordSearchLocateTarget'), t:rootDir)
+    echo t:rootDir
 endfunction
 
-" Show Files searched fuzzily without git
-function! s:FileSearchWithoutGit(substr)
-    let t:fileSubStr=a:substr
-    exec "FileSearchRedir !rg --no-ignore --files --path-separator ".s:rgPathSeparator." \| rg --ignore-case ".a:substr
+" Fuzzy file search using git
+" ignore=1 respects .gitignore; ignore=0 also searches ignored files
+function! s:FileSearch(substr, ignore)
+    let t:filePattern = a:substr
+    let l:noIgnore = a:ignore ? '' : '--no-ignore '
+    silent! call s:FileSearchRedir('!rg ' . l:noIgnore . '--files --path-separator ' . s:rgPathSeparator . ' | rg --ignore-case ' . shellescape(a:substr))
 endfunction
 
-command! -nargs=1 -complete=command FileSearchRedir silent! call s:FileSearchRedir(<q-args>)
+" Fuzzy file search without git
+" Fg = file git: fuzzy file-name search using git
+command! -nargs=1 Fg call s:FileSearch(<q-args>, 1)
 
-" Fg means 'file git', search file names fuzzily with git
-command! -nargs=1 -complete=command Fg call s:FileSearchWithGit(<q-args>)
-
-" Fs means 'file search', search file names fuzzily
-command! -nargs=1 -complete=command Fs call s:FileSearchWithoutGit(<q-args>)
+" Fs = file search: fuzzy file-name search
+command! -nargs=1 Fs call s:FileSearch(<q-args>, 0)
 
 
 " +-----------------------------------------------+
 " |                                               |
-" |    FUZZY WORD SEARCH WITH RIPGREP REDIRECT    |
+" |        FUZZY WORD SEARCH WITH RIPGREP         |
 " |                                               |
 " +-----------------------------------------------+
 
@@ -697,14 +755,14 @@ command! -nargs=1 -complete=command Fs call s:FileSearchWithoutGit(<q-args>)
 function! s:LegalLocations()
     let l:location = split(t:redirLocateTarget, ":")
     if has('win32') || has('win64') || has('win32unix')
-        " return path, row, column
+        " Return path, line, column
         return [l:location[0].':'.l:location[1], l:location[2], l:location[3]]
     else
         return [l:location[0], l:location[1], l:location[2]]
     endif
 endfunction
 
-" Global Fuzzy Match Words -------------------------------------------------------------------------
+" Global fuzzy word search -------------------------------------------------------------------------
 function! s:WordSearchLocateTarget()
     try
         let l:location=s:LegalLocations()
@@ -716,64 +774,42 @@ function! s:WordSearchLocateTarget()
         endif
         cal cursor(l:row, l:column)
         normal! zz
-        call matchadd('RedirFocusCurMatch', '\c\%#'.t:rgrepSubStr)
+        call matchadd('RedirFocusCurMatch', '\c\%#'.t:wordPattern)
     catch
         echo ">> File Not Exist!"
     endtry
 endfunction
 
-" redirect the command output to a buffer
-function! s:WordSearchRedir(cmd)
-    call s:OpenRedirWindow()
-    exec "edit RipgrepWordSearch".win_getid()."\ ->\ ".t:rgrepSubStr
-    setlocal buftype=nofile bufhidden=wipe nobuflisted noswapfile cursorline filetype=redirWindows
-    setlocal modifiable
-    exec "tc ".t:rootDir
-    exec "read "a:cmd
-    exec "%s/\\r//g"
-    exec "normal! gg"
-    if getline('.') == ""
-        exec "normal! dd"
-    endif
-    setlocal nomodifiable
-    call s:MapRedirPreview('s:WordSearchLocateTarget')
-    echo t:rootDir
+" Redirect command output into a buffer
+" Fuzzy word search using git
+function! s:WordSearch(substr, ignore)
+    let t:wordPattern = a:substr
+    let l:noIgnore = a:ignore ? '' : '--no-ignore '
+    let l:rgArgs = '--ignore-case --vimgrep --no-heading ' . l:noIgnore . '--path-separator ' . s:rgPathSeparator
+    silent! call s:WordSearchRedir('!rg ' . l:rgArgs . ' ' . shellescape(a:substr) . ' ' . shellescape(t:rootDir))
 endfunction
 
-" Show Words fuzzily searched with git
-function! s:WordSearchWithGit(substr)
-    let t:rgrepSubStr=a:substr
-    let l:rgArgs="--ignore-case --vimgrep --no-heading --path-separator ".s:rgPathSeparator
-    exec "WordSearchRedir !rg ".l:rgArgs." ".a:substr." ".t:rootDir
-endfunction
+" Fuzzy word search without git
+" Wg = word git: fuzzy word search using git
+command! -nargs=1 Wg call s:WordSearch(<q-args>, 1)
 
-" Show Files fuzzily searched without git
-function! s:WordSearchWithoutGit(substr)
-    let t:rgrepSubStr=a:substr
-    let l:rgArgs="--ignore-case --vimgrep --no-heading -no-ignore --path-separator ".s:rgPathSeparator
-    exec "WordSearchRedir !rg ".l:rgArgs." ".a:substr." ".t:rootDir
-endfunction
-
-command! -nargs=1 -complete=command WordSearchRedir silent! call s:WordSearchRedir(<q-args>)
-
-" Wg means 'word git', search file fuzzily names with git
-command! -nargs=1 -complete=command Wg call s:WordSearchWithGit(<q-args>)
-
-" Ws means 'word search', search file fuzzily names without git
-command! -nargs=1 -complete=command Ws call s:WordSearchWithoutGit(<q-args>)
+" Ws = word search: fuzzy word search without git
+command! -nargs=1 Ws call s:WordSearch(<q-args>, 0)
 
 
 " +-----------------------------------------------+
 " |                                               |
-" |  COMBINE QUICKFIX SHORTCUT WITH REDIRECT SYS  |
+" |    QUICKFIX SHORTCUT WITH REDIRECT SYSTEM     |
 " |                                               |
 " +-----------------------------------------------+
 
 
 function! s:PrepareForQuickfix()
     let l:cur_win_id=win_getid()
-    if win_id2tabwin(t:redirWinid)[1] != 0 && t:redirWinid != l:cur_win_id
-        call win_execute(t:redirWinid, 'close')
+    " Use get() with a default: t:redirWinid may be unset during startup
+    let l:redirWinid = get(t:, 'redirWinid', 0)
+    if s:WinValid(l:redirWinid) && l:redirWinid != l:cur_win_id
+        call win_execute(l:redirWinid, 'close')
     end
     let t:redirPreviewWinid=win_getid(winnr('#'),tabpagenr())
     let t:redirWinid = l:cur_win_id
@@ -799,12 +835,12 @@ augroup END
 
 " +-----------------------------------------------+
 " |                                               |
-" |      COPY OF ojroques/vim-oscyank GITHUB      |
+" |       COPIED FROM ojroques/vim-oscyank        |
 " |                                               |
 " +-----------------------------------------------+
 
 
-" -------------------- VARIABLES ---------------------------
+" -------------------- Variables ---------------------------
 let s:yank_commands = {
     \ 'operator': {'block': '`[\<C-v>`]y', 'char': '`[v`]y', 'line': "'[V']y"},
     \ 'visual': {'': 'gvy', 'V': 'gvy', 'v': 'gvy'}}
@@ -814,7 +850,7 @@ let s:b64_table = [
     \ 'g','h','i','j','k','l','m','n','o','p','q','r','s','t','u','v',
     \ 'w','x','y','z','0','1','2','3','4','5','6','7','8','9','+','/']
 
-" -------------------- OPTIONS ---------------------------
+" -------------------- Options ---------------------------
 function s:options_max_length()
     return get(g:, 'oscyank_max_length', 0)
 endfunction
@@ -831,7 +867,7 @@ function s:options_osc52()
     return get(g:, 'oscyank_osc52', "\x1b]52;c;%s\x07")
 endfunction
 
-" -------------------- UTILS -------------------------------
+" -------------------- Helper functions -------------------------------
 function s:echo(text, hl)
     echohl a:hl
     echo printf('[oscyank] %s', a:text)
@@ -882,7 +918,7 @@ function s:get_text(mode, type)
     let l:register = getreg('"')
     let l:visual_marks = [getpos("'<"), getpos("'>")]
 
-    " Retrieve text
+    " Get the text
     set clipboard=
     set selection=inclusive
     silent execute printf('keepjumps normal! %s', s:yank_commands[a:mode][a:type])
@@ -902,7 +938,7 @@ function s:trim_text(text)
     let l:text = a:text
     let l:indent = matchstrpos(l:text, '^\s\+')
 
-    " Remove common indent from all lines
+    " Remove the common indent of all lines
     if l:indent[1] >= 0
         let l:pattern = printf('\n%s', repeat('\s', l:indent[2] - l:indent[1]))
         let l:text = substitute(l:text, l:pattern, '\n', 'g')
@@ -924,7 +960,7 @@ function s:write(osc52)
     return l:success
 endfunction
 
-" -------------------- PUBLIC ------------------------------
+" -------------------- Public interface ------------------------------
 function! s:OSCYank(text) abort
     let l:text = s:options_trim() ? s:trim_text(a:text) : a:text
 
@@ -961,19 +997,13 @@ function! s:OSCYankVisual() abort
     return s:OSCYank(l:text)
 endfunction
 
-function! s:OSCYankRegister(register) abort
-    let l:text = getreg(a:register)
-    return s:OSCYank(l:text)
-endfunction
-
 nnoremap <silent><expr> Y <SID>OSCYankOperator().'_'
 vnoremap <silent>Y :<C-u>call <SID>OSCYankVisual()<CR>
-command! -register OSCYankRegister call s:OSCYankRegister('<reg>')
 
 
 " +-----------------------------------------------+
 " |                                               |
-" |       TREE EXPLORER FOR FILES AND DIRS        |
+" |            FILE AND DIRECTORY TREE            |
 " |                                               |
 " +-----------------------------------------------+
 
@@ -1008,6 +1038,22 @@ function! s:TreeBufLoaded(bufnr)
     return 0
 endfunction
 
+function! s:GetFullPathsCache(path)
+    return t:fullPathsCache[a:path]
+endfunction
+
+function! s:IsInFullPathsCache(path)
+    return has_key(t:fullPathsCache, a:path)
+endfunction
+
+function! s:GetNodesCache(path)
+    return t:nodesCache[a:path]
+endfunction
+
+function! s:IsInNodesCache(path)
+    return has_key(t:nodesCache, a:path)
+endfunction
+
 function! s:GetNodesAndFullPaths(path)
     let l:dirNodes = []
     let l:dirPaths = []
@@ -1032,28 +1078,12 @@ function! s:GetFullPath(lineNum)
     return t:fullPaths[a:lineNum - 2]
 endfunction
 
-function! s:GetFullPathsCache(path)
-    return t:fullPathsCache[a:path]
-endfunction
-
-function! s:IsInFullPathsCache(path)
-    return has_key(t:fullPathsCache, a:path)
-endfunction
-
 function! s:GetDirDepth(path)
     let l:upperDir = fnamemodify(a:path, ':h')
     if l:upperDir == a:path
         return 1
     endif
     return s:GetDirDepth(l:upperDir) + 1
-endfunction
-
-function! s:GetNodesCache(path)
-    return t:nodesCache[a:path]
-endfunction
-
-function! s:IsInNodesCache(path)
-    return has_key(t:nodesCache, a:path)
 endfunction
 
 function! s:ClearAllCache()
@@ -1069,8 +1099,8 @@ function! s:ClearCache(path)
 endfunction
 
 function! s:ChangeKidCountUpward(path, n, depth, operate)
-    if a:depth < t:topDirDepth 
-        return 
+    if a:depth < t:topDirDepth
+        return
     endif
     if !has_key(t:kidCountCache, a:path)
         let t:kidCountCache[a:path] = 0
@@ -1226,7 +1256,7 @@ function! s:OpenFile(previewQuickly)
     endif
     let l:curWinid = win_getid()
     let l:GoBack2TreeExplorer = {-> a:previewQuickly == 1 ? "call win_gotoid(l:curWinid)" : ""}
-    if win_id2tabwin(t:treePreWinid)[1] == 0
+    if !s:WinValid(t:treePreWinid)
         bot vs
         silent exec "edit ".l:nodeId
         echo l:nodeId
@@ -1270,6 +1300,29 @@ function! s:CdCurDir()
     call s:InitTree(l:nodeId)
 endfunction
 
+" Copy the current node's absolute path.
+" a:toSystem = 1 sends it to the system clipboard (OSC52), 0 uses register ".
+function! s:CopyCurNodePath(toSystem)
+    let l:line = line('.')
+    if l:line == 1
+        let l:path = fnamemodify(t:topDirPath, ':h')   " line 1 is ..; copy the parent dir
+    else
+        let l:path = s:GetFullPath(l:line)
+    endif
+    if empty(l:path)
+        echo ">> No path here"
+        return
+    endif
+    let l:path = s:ConvertWindowsToUnix(l:path)
+    if a:toSystem && s:OSCYank(l:path)
+        echo ">> Copied to system clipboard: " . l:path
+        return
+    endif
+    let @" = l:path
+    silent! let @+ = l:path      " also fill + when a clipboard provider exists
+    echo ">> Copied: " . l:path
+endfunction
+
 function! s:RefreshDir()
     let l:curLine = line('.')
     if l:curLine == 1
@@ -1298,6 +1351,8 @@ function! s:MapTree()
     nnoremap <buffer><silent> <CR> :call <SID>ToggleNode()<CR>
     nnoremap <buffer><silent> r :call <SID>RefreshDir()<CR>
     nnoremap <buffer><silent> c :call <SID>CdCurDir()<CR>
+    nnoremap <buffer><silent> y :call <SID>CopyCurNodePath(0)<CR>
+    nnoremap <buffer><silent> Y :call <SID>CopyCurNodePath(1)<CR>
     nnoremap <buffer> <S-Up> <Up>:call <SID>OpenFile(1)<CR>
     nnoremap <buffer> <S-Down> <Down>:call <SID>OpenFile(1)<CR>
 endfunction
@@ -1314,7 +1369,7 @@ endfunction
 
 function! s:SetTreeOptions()
     setlocal buftype=nofile nobuflisted noswapfile bufhidden=hide
-    setlocal tabstop=2 shiftwidth=2 softtabstop=2 
+    setlocal tabstop=2 shiftwidth=2 softtabstop=2
     setlocal list listchars=multispace:\|\ 
     setlocal nonumber norelativenumber
     setlocal cursorline
@@ -1341,9 +1396,9 @@ function! s:InitTree(path)
     call s:HighlightTree()
     call setline(1, '..' . s:dirSeparator)
     if a:path == '/'
-        call setline(2, a:path) 
+        call setline(2, a:path)
     else
-        call setline(2, a:path . s:dirSeparator) 
+        call setline(2, a:path . s:dirSeparator)
     endif
     let t:fullPaths = []
     call insert(t:fullPaths, a:path)
@@ -1414,6 +1469,3 @@ augroup END
 
 set splitright
 let s:SpacePrefixDict['e']='call s:ToggleTree(t:topDirPath)'
-command! OpenTreeByCurCwd call s:ToggleTree(expand(getcwd()))
-command! OpenTreeByCurBuf call s:ToggleTree(expand("%:p:h"))
-command! -nargs=1 OpenTreeByPath call s:ToggleTree(expand(<q-args>))
